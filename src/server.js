@@ -356,8 +356,8 @@ async function handleAPI(req, res, pathname, serverPort) {
       }
 
       try {
-        // Codex uses --resume-session-id flag
-        const resumeCmd = `codex --resume-session-id ${body.sessionId}`;
+        // Codex uses "codex resume <id>" subcommand
+        const resumeCmd = `codex resume ${body.sessionId}`;
 
         if (IS_MACOS) {
           const tmpSh = join(tmpdir(), `codash-resume-${Date.now()}.sh`);

@@ -1976,20 +1976,20 @@ async function loadActive() {
     const prev = state.activeProcesses;
     state.activeProcesses = await api('active');
 
-    // Detect changes: compare active session IDs
-    const prevIds = new Set(prev.filter(p => p.isRunning).map(p => p.sessionId));
-    const currIds = new Set(state.activeProcesses.filter(p => p.isRunning).map(p => p.sessionId));
+    // Detect changes: compare active process PIDs
+    const prevIds = new Set(prev.filter(p => p.isRunning).map(p => p.pid));
+    const currIds = new Set(state.activeProcesses.filter(p => p.isRunning).map(p => p.pid));
     const changed = prevIds.size !== currIds.size || [...prevIds].some(id => !currIds.has(id)) || [...currIds].some(id => !prevIds.has(id));
 
     if (changed) {
       // Active set changed — update session cards and sidebar status badges
       renderSidebar();
-      renderSessionsOverview();
-      // If viewing a session detail whose active state changed, refresh it
+      if (state.currentView === 'sessions' && !state.selectedSession) {
+        renderSessionsOverview();
+      }
+      // If viewing a session detail, refresh it to update active status badge
       if (state.selectedSession) {
-        const wasActive = prevIds.has(state.selectedSession);
-        const isActive = currIds.has(state.selectedSession);
-        if (wasActive !== isActive) await showSession(state.selectedSession);
+        await showSession(state.selectedSession);
       }
     }
   } catch (err) {
@@ -2696,27 +2696,18 @@ function hideSearchResults() {
 // ─── Actions ───
 
 // Helper: poll for state change after an action
-async function refreshAfterAction(sessionId, { expectActive = null, maxAttempts = 6, interval = 1500 } = {}) {
-  let matched = false;
+async function refreshAfterAction(sessionId, { maxAttempts = 2, interval = 1500 } = {}) {
   for (let i = 0; i < maxAttempts; i++) {
     await new Promise(r => setTimeout(r, interval));
     await api('refresh', { method: 'POST' });
-    await loadSessions();
+    await loadSessions();  // loadSessions already renders sidebar + conditionally overview
     await loadActive();
-    // Check if the expected state change happened
-    if (expectActive !== null) {
-      const isActive = state.activeProcesses.some(p => p.sessionId === sessionId && p.isRunning);
-      if (isActive === expectActive) { matched = true; break; }
-    }
   }
-  // Always force a full UI refresh after action completes
-  renderSidebar();
-  renderSessionsOverview();
   renderActiveStatus();
+  // If user is viewing this session's detail, re-render detail view
   if (sessionId && state.selectedSession === sessionId) {
     await showSession(sessionId);
   }
-  return matched;
 }
 
 // Helper: set loading state on a button
@@ -2732,7 +2723,7 @@ function setBtnLoading(btn, loading) {
 }
 
 function copyResume(id) {
-  navigator.clipboard.writeText('codex --resume-session-id ' + id).then(() => showToast('Copied: codex --resume-session-id ' + id.slice(0,8) + '…'));
+  navigator.clipboard.writeText('codex resume ' + id).then(() => showToast('Copied: codex resume ' + id.slice(0,8) + '…'));
 }
 
 async function resumeSession(sessionId) {
@@ -2746,10 +2737,7 @@ async function resumeSession(sessionId) {
     });
     if (res.ok) {
       showToast('Resuming session in Terminal…');
-      const became = await refreshAfterAction(sessionId, { expectActive: true });
-      if (!became) {
-        showToast('⚠ Resume may have failed — session not detected as active');
-      }
+      await refreshAfterAction(sessionId);
     } else {
       showToast('⚠ Resume failed: ' + (res.error || 'unknown'));
     }
@@ -2779,7 +2767,7 @@ async function killSession(pid, sessionId) {
     });
     if (res.ok) {
       showToast('Session killed (PID ' + pid + ')');
-      await refreshAfterAction(sessionId, { expectActive: false, maxAttempts: 4, interval: 1000 });
+      await refreshAfterAction(sessionId);
     } else {
       showToast('Kill failed: ' + (res.error || 'unknown'));
     }

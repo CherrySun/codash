@@ -132,7 +132,7 @@ The dashboard opens automatically at **http://localhost:3457**.
 | **View session detail** | Click any session card |
 | **Track costs** | Click the **Costs** tab, select a time period |
 | **Search everything** | Use the search bar — searches messages, paths, tags, notes |
-| **Resume a session** | Click **Resume** in session detail → opens `codex --resume-session-id` in Terminal |
+| **Resume a session** | Click **Resume** in session detail → opens `codex resume <id>` in Terminal |
 | **Organize with tags** | Click **+ Tag** on any session, filter by tag chips at the top |
 | **Add notes** | Click the notes area in session detail, type and save |
 | **Preview files** | Click any file in the project file tree to see syntax-highlighted preview |
@@ -145,7 +145,7 @@ The dashboard opens automatically at **http://localhost:3457**.
 codash                     # Open web dashboard (default)
 codash cli                 # Session list in terminal
 codash show <id>           # Session details & conversation preview
-codash resume <id>         # Resume session (spawns codex --resume-session-id)
+codash resume <id>         # Resume session (spawns codex resume <id>)
 codash cost [period]       # Cost report: today / week / month / all
 codash search <keyword>    # Search across all session content
 codash active              # List running Codex processes

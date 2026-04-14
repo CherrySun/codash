@@ -188,7 +188,7 @@ async function cmdShow(sessionId) {
     console.log(`  ${role}${c.reset}: ${content}`);
   }
 
-  console.log(`\n${c.dim}Resume: codex --resume-session-id ${found.id}${c.reset}\n`);
+  console.log(`\n${c.dim}Resume: codex resume ${found.id}${c.reset}\n`);
 }
 
 async function cmdResume(sessionId) {
@@ -219,7 +219,7 @@ async function cmdResume(sessionId) {
   const cwd = found.cwd || found.projectPath;
   console.log(`${c.cyan}Resuming session ${found.id.slice(0, 8)}... in ${cwd}${c.reset}`);
 
-  const child = spawn('codex', ['--resume-session-id', found.id], {
+  const child = spawn('codex', ['resume', found.id], {
     cwd,
     stdio: 'inherit',
     shell: true,
