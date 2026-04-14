@@ -1,0 +1,20 @@
+{
+  "name": "codash",
+  "version": "1.0.0",
+  "description": "Lightweight dashboard for managing Codex CLI sessions",
+  "main": "src/cli.js",
+  "bin": {
+    "codash": "./src/cli.js"
+  },
+  "type": "module",
+  "scripts": {
+    "start": "node src/cli.js serve",
+    "test": "node src/cli.js cli"
+  },
+  "keywords": ["codex", "openai", "dashboard", "session-manager"],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {}
+}
