@@ -112,82 +112,109 @@ export async function parseSession(filePath) {
       }
     }
 
-    // SessionMeta line — session header with metadata
-    if (obj.type === 'session_meta' || obj.meta || obj.id) {
-      const meta = obj.meta || obj;
-      if (meta.id) session.id = meta.id;
-      if (meta.cwd) session.cwd = meta.cwd;
-      if (meta.cli_version) session.cliVersion = meta.cli_version;
-      if (meta.source) session.source = meta.source;
-      if (meta.model_provider) session.modelProvider = meta.model_provider;
-      if (meta.agent_nickname) session.agentNickname = meta.agent_nickname;
-      if (meta.agent_role) session.agentRole = meta.agent_role;
+    // Actual Codex JSONL format: { timestamp, type, payload }
+    // All data is nested inside obj.payload
+    const payload = obj.payload || obj;
+    const lineType = obj.type;
+
+    // ── session_meta ── session header with metadata
+    if (lineType === 'session_meta') {
+      if (payload.id) session.id = payload.id;
+      if (payload.cwd) session.cwd = payload.cwd;
+      if (payload.cli_version) session.cliVersion = payload.cli_version;
+      if (payload.source) session.source = payload.source;
+      if (payload.originator) session.source = session.source || payload.originator;
+      if (payload.model_provider) session.modelProvider = payload.model_provider;
+      if (payload.agent_nickname) session.agentNickname = payload.agent_nickname;
+      if (payload.agent_role) session.agentRole = payload.agent_role;
 
       // Git info
-      const git = obj.git || meta.git;
+      const git = payload.git;
       if (git) {
         if (git.branch) session.gitBranch = git.branch;
         if (git.commit_hash) session.gitSha = git.commit_hash;
-        if (git.repository_url) session.gitOriginUrl = git.repository_url;
+        if (git.repository_url) {
+          // Sanitize credentials from git URLs (e.g. https://user:token@github.com/...)
+          session.gitOriginUrl = git.repository_url.replace(/\/\/[^@]+@/, '//');
+        }
       }
       continue;
     }
 
-    // TurnContext — per-turn context (cwd changes, etc.)
-    if (obj.type === 'turn_context') {
-      if (obj.cwd) session.cwd = obj.cwd;
+    // ── turn_context ── per-turn context (model, cwd, etc.)
+    if (lineType === 'turn_context') {
+      if (payload.cwd) session.cwd = payload.cwd;
+      if (payload.model) {
+        session.models.add(payload.model);
+        session.model = payload.model;
+      }
       continue;
     }
 
-    // ResponseItem — model responses (messages, tool_calls, function_calls)
-    if (obj.type === 'response.output_item.done' ||
-        obj.type === 'response.completed' ||
-        obj.type === 'response.done' ||
-        obj.item ||
-        obj.response) {
+    // ── event_msg ── events like task_started, user_message, task_complete
+    if (lineType === 'event_msg') {
+      const evtType = payload.type;
 
-      // Handle response.completed with full response object
-      const response = obj.response;
-      if (response) {
-        // Extract model from response
-        if (response.model) {
-          session.models.add(response.model);
-          session.model = response.model;
+      if (evtType === 'user_message') {
+        // Real user message from event_msg
+        const msg = payload.message || '';
+        if (msg) {
+          session.userMessages++;
+          session.totalTurns++;
+          if (!session.firstUserMessage) {
+            session.firstUserMessage = msg.slice(0, 200);
+          }
+          session.messages.push({
+            role: 'user',
+            content: msg,
+            timestamp,
+          });
         }
+      }
+      // task_started, task_complete — track but don't add as messages
+      continue;
+    }
 
-        // Extract usage from response
-        const usage = response.usage;
-        if (usage) {
-          session.totalInputTokens += usage.input_tokens || 0;
-          session.totalOutputTokens += usage.output_tokens || 0;
-          session.totalCacheReadTokens += usage.input_tokens_details?.cached_tokens || 0;
-        }
-
-        // Extract output items from response
-        const output = response.output || [];
-        for (const item of output) {
-          processOutputItem(session, item, timestamp);
-        }
+    // ── response_item ── model output items (messages, function_calls)
+    if (lineType === 'response_item') {
+      // Skip user messages from response_item — they duplicate event_msg user_message
+      if (payload.type === 'message' && (payload.role === 'user' || payload.role === 'developer' || payload.role === 'system')) {
         continue;
       }
+      processOutputItem(session, payload, timestamp);
+      continue;
+    }
 
-      // Handle individual output items
-      const item = obj.item;
-      if (item) {
+    // ── response.completed / response.done ── full response with usage
+    if (lineType === 'response.completed' || lineType === 'response.done') {
+      const response = payload.response || payload;
+      if (response.model) {
+        session.models.add(response.model);
+        session.model = response.model;
+      }
+      const usage = response.usage;
+      if (usage) {
+        session.totalInputTokens += usage.input_tokens || 0;
+        session.totalOutputTokens += usage.output_tokens || 0;
+        session.totalCacheReadTokens += usage.input_tokens_details?.cached_tokens || 0;
+      }
+      const output = response.output || [];
+      for (const item of output) {
         processOutputItem(session, item, timestamp);
       }
       continue;
     }
 
-    // EventMsg — events like command execution results
-    if (obj.type === 'event' || obj.event_type) {
-      // These are execution events, skip for now
+    // ── response.output_item.done ── individual streamed output item
+    if (lineType === 'response.output_item.done') {
+      const item = payload.item || payload;
+      processOutputItem(session, item, timestamp);
       continue;
     }
 
-    // Try to detect message-like objects generically
-    if (obj.role === 'user' || obj.role === 'assistant' || obj.role === 'system') {
-      processGenericMessage(session, obj, timestamp);
+    // ── Legacy / fallback: try to detect message-like objects generically
+    if (payload.role === 'user' || payload.role === 'assistant' || payload.role === 'system') {
+      processGenericMessage(session, payload, timestamp);
     }
   }
 
@@ -214,10 +241,17 @@ function processOutputItem(session, item, timestamp) {
 
   if (itemType === 'message') {
     const role = item.role || 'assistant';
+    // Skip developer/system messages (long system instructions)
+    if (role === 'developer' || role === 'system') return;
+
     if (role === 'user') {
+      const content = extractTextContent(item.content);
+      // Skip internal context messages (environment_context, permissions, skills)
+      if (content.includes('<environment_context>') || content.includes('<permissions instructions>') || content.includes('<skills_instructions>')) {
+        return;
+      }
       session.userMessages++;
       session.totalTurns++;
-      const content = extractTextContent(item.content);
       if (content && !session.firstUserMessage) {
         session.firstUserMessage = content.slice(0, 200);
       }
@@ -285,7 +319,7 @@ function extractTextContent(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content
-      .filter(c => c.type === 'text' || c.type === 'output_text' || typeof c === 'string')
+      .filter(c => c.type === 'text' || c.type === 'output_text' || c.type === 'input_text' || typeof c === 'string')
       .map(c => (typeof c === 'string' ? c : c.text || ''))
       .join('\n');
   }
@@ -315,8 +349,8 @@ export async function getActiveProcesses() {
 
   try {
     const { execSync } = await import('node:child_process');
-    // Look for running codex processes
-    const psOutput = execSync('ps aux | grep -i codex | grep -v grep | grep -v codash', {
+    // Look for running codex processes — match the actual codex binary, not paths containing ".codex"
+    const psOutput = execSync('ps aux', {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
     }).trim();
@@ -324,13 +358,23 @@ export async function getActiveProcesses() {
     if (psOutput) {
       for (const line of psOutput.split('\n')) {
         const parts = line.trim().split(/\s+/);
-        if (parts.length < 2) continue;
+        if (parts.length < 11) continue;
         const pid = parseInt(parts[1]);
         if (!pid || isNaN(pid)) continue;
 
-        // Check if it's actually a codex process (not codash)
         const cmd = parts.slice(10).join(' ');
-        if (cmd.includes('codash') || cmd.includes('node ')) continue;
+
+        // Must contain "codex" as a command (not just in a path like .codex/)
+        // Match: codex, codex exec, codex-cli, /bin/codex, etc.
+        // Exclude: codash, grep, node processes that aren't codex
+        const isCodexCmd = /\bcodex\b/.test(cmd) &&
+          !cmd.includes('codash') &&
+          !cmd.includes('grep') &&
+          !cmd.includes('.codex/') &&   // Exclude paths like ~/.codex/tmp
+          !cmd.includes('npm') &&
+          pid !== process.pid;
+
+        if (!isCodexCmd) continue;
 
         let isRunning = false;
         try {
